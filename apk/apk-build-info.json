@@ -1,11 +1,11 @@
 {
-  "version": "1.0.5+b4951f1",
-  "versionCode": 10005,
-  "buildTime": "2026-11-28 07:03:19 UTC",
-  "timestamp": 1795849406719,
+  "version": "1.0.1+2c66fa8",
+  "versionCode": 10001,
+  "buildTime": "2026-11-28 10:04:22 UTC",
+  "timestamp": 1795860269769,
   "serverUrl": "https://m.my66.cc.cd",
   "isLatestPackaged": true,
   "description": "三大经典国粹棋牌 - Android 官方最新全量发布版 (包含麦克风语音聊天与全部新功能)",
-  "fileSize": 6380141,
+  "fileSize": 6379229,
   "fileSizeMb": "6.08 MB"
 }
