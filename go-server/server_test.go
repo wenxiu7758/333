@@ -1415,3 +1415,88 @@ drainGang:
 			claimSeat, room.RoundIndex, room.Deal.DealerSeat, room.TurnSeat)
 	}
 }
+
+func TestMahjongDrawStalemateVoidsAllKongs(t *testing.T) {
+	withTempWorkspace(t)
+	sm := newStorageManager()
+	t.Cleanup(func() { _ = sm.FlushSync() })
+	bm := newBookingManager(sm)
+	hub := newHub(sm, bm)
+
+	conns := make([]*WSConn, 4)
+	for i := 0; i < 4; i++ {
+		uid := fmt.Sprintf("u-stale-%d", i)
+		sm.WithDBWrite(func(db *DatabaseSchema) bool {
+			db.Profiles[uid] = &UserProfile{
+				ID:     uid,
+				Name:   fmt.Sprintf("流局茶客%d", i),
+				Avatar: "🀄",
+				Coins:  5000,
+				Rating: 1900,
+				Level:  3,
+			}
+			return true
+		})
+		c := &WSConn{id: fmt.Sprintf("sock-stale-%d", i), authenticatedUserID: uid, sendCh: make(chan wsFrame, 64)}
+		conns[i] = c
+		hub.clientsMu.Lock()
+		hub.clients[c.id] = c
+		hub.clientsMu.Unlock()
+	}
+
+	for i := 0; i < 4; i++ {
+		hub.handleSceneJoin(conns[i], map[string]interface{}{
+			"gameType":   "mahjong",
+			"sceneMode":  "hongzhong-6",
+			"maxPlayers": 4,
+			"playerId":   fmt.Sprintf("u-stale-%d", i),
+			"playerName": fmt.Sprintf("流局茶客%d", i),
+			"avatar":     "🀄",
+		})
+	}
+
+	roomID := conns[0].sceneRoomID
+	hub.roomMu.Lock()
+	room := hub.rooms[roomID]
+	sr := hub.sceneRooms[roomID]
+	room.Status = "playing"
+	sr.Status = "playing"
+	room.BoardState.Phase = "playing"
+
+	// Simulate prior An-Kong (+30 / -10 each) and Ming-Kong (+10 / -10) accumulated before stalemate
+	room.BoardState.SeatKongScores = []int{40, -20, -10, -10}
+	room.BoardState.ExtraState.KongHistory = []MahjongKongRecord{
+		{GangType: "an", Seat: 0, Tile: MahjongTile{ID: "wan-9-0", Type: "wan", Value: 9, Text: "九万"}, Deltas: [4]int{30, -10, -10, -10}},
+		{GangType: "ming", Seat: 0, Tile: MahjongTile{ID: "tiao-2-0", Type: "tiao", Value: 2, Text: "二条"}, Deltas: [4]int{10, -10, 0, 0}},
+	}
+	room.Deal.RemainingWall = nil
+	room.BoardState.ExtraState.WallRemaining = 0
+
+	executeMahjongDrawStalemate(hub.ctx, room, 0, "")
+
+	for i, sc := range room.BoardState.SeatKongScores {
+		if sc != 0 {
+			hub.roomMu.Unlock()
+			t.Fatalf("expected SeatKongScores[%d] voided to 0 on stalemate, got %d", i, sc)
+		}
+	}
+	if len(room.BoardState.ExtraState.KongHistory) != 0 {
+		hub.roomMu.Unlock()
+		t.Fatalf("expected KongHistory cleared on stalemate, got %d", len(room.BoardState.ExtraState.KongHistory))
+	}
+	if sr.LastWinnerSeat != nil || room.LastWinnerSeat != nil {
+		hub.roomMu.Unlock()
+		t.Fatalf("expected LastWinnerSeat cleared on stalemate")
+	}
+	hub.roomMu.Unlock()
+
+	// Verify NO player lost or won any coins in DB
+	sm.WithDBRead(func(db *DatabaseSchema) {
+		for i := 0; i < 4; i++ {
+			uid := fmt.Sprintf("u-stale-%d", i)
+			if db.Profiles[uid].Coins != 5000 {
+				t.Fatalf("expected player %s coins unchanged at 5000 on stalemate, got %d", uid, db.Profiles[uid].Coins)
+			}
+		}
+	})
+}

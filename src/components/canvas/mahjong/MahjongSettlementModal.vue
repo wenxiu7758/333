@@ -284,32 +284,22 @@
           荒牌流局
         </h3>
         <p class="text-xs sm:text-sm text-[#5C4533] mt-1 font-medium">
-          {{ tipMessage || '牌墙已摸空，无人自摸，本局平手！' }}
+          {{ tipMessage || '牌墙已摸空，无人自摸，所有杠牌作废，本局各家均无输赢！' }}
         </p>
       </div>
-      <div
-        v-if="stalemateNetCoins.some((v) => v !== 0)"
-        class="w-full bg-[#FAF4E8]/95 rounded-xl px-3 py-2 border border-[#D8C7B0] shadow-xs"
-      >
+      <div class="w-full bg-[#FAF4E8]/95 rounded-xl px-3 py-2 border border-[#D8C7B0] shadow-xs">
         <div class="text-[11px] font-bold text-[#78350F] mb-1.5 flex items-center justify-between">
-          <span>杠牌即时结算收支</span>
-          <span class="text-[10px] font-mono font-normal text-[#78695C]">零和结算</span>
+          <span>流局结算明细</span>
+          <span class="text-[10px] font-mono font-normal text-[#8B2516]">所有杠牌作废 · 各家无输赢</span>
         </div>
         <div class="grid grid-cols-4 gap-1.5 text-center">
           <div
             v-for="(seatLabel, idx) in ['本席', '东席', '北席', '西席']"
             :key="`stale-${idx}`"
-            class="rounded-lg p-1 border"
-            :class="stalemateNetCoins[idx] > 0
-              ? 'border-[#34A853]/60 bg-[#E6F4EA]/70 text-[#137333]'
-              : (stalemateNetCoins[idx] < 0
-                ? 'border-[#EA4335]/50 bg-[#FCE8E6]/70 text-[#C5221F]'
-                : 'border-[#D8C7B0] bg-[#FFFDF8] text-[#5C4533]')"
+            class="rounded-lg p-1 border border-[#D8C7B0] bg-[#FFFDF8] text-[#5C4533]"
           >
             <div class="text-[10px] font-medium">{{ seatLabel }}</div>
-            <div class="text-xs font-bold font-mono tabular-nums mt-0.5">
-              {{ stalemateNetCoins[idx] > 0 ? `+${stalemateNetCoins[idx]}` : stalemateNetCoins[idx] }}
-            </div>
+            <div class="text-xs font-bold font-mono tabular-nums mt-0.5">0</div>
           </div>
         </div>
       </div>

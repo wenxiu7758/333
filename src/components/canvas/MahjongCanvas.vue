@@ -1479,9 +1479,10 @@ function handleReconnectSync(msg: any) {
   if (isServerEnded && isSettledDraw) {
     if (isDrawStalemate.value) {
       dealingPhase.value = 'settled';
-      if (Array.isArray(stlObj.netCoinsPerSeat) && stlObj.netCoinsPerSeat.length === 4) {
-        stalemateNetCoins.value = [0, 1, 2, 3].map((relS) => stlObj.netCoinsPerSeat[relToAbsSeat(relS)] || 0);
-      }
+      seatKongScores.value = [0, 0, 0, 0];
+      stalemateNetCoins.value = [0, 0, 0, 0];
+      playerKongExtra.value = [0, 0, 0];
+      kongRecords.value = [];
       startSettlementCountdown(resolvedExpiresAt, msg.serverTs);
       saveLocalSnapshotNow();
       drawTable();
@@ -1491,7 +1492,7 @@ function handleReconnectSync(msg: any) {
     showSettlement.value = false;
     isDrawStalemate.value = false;
     dealingPhase.value = 'playing';
-    triggerDrawStalemate(stlObj.message || '牌墙抓毕，本局荒庄（流局）！', true, {
+    triggerDrawStalemate(stlObj.message || '牌墙抓毕，本局荒庄流局（所有杠牌作废，各家无输赢）！', true, {
       ...stlObj,
       settlementExpiresAt: resolvedExpiresAt,
       serverTs: msg.serverTs,
@@ -2118,25 +2119,20 @@ function triggerDrawStalemate(message = '牌墙已摸空，荒牌流局！', fro
   isDrawStalemate.value = true;
   dealingPhase.value = 'settled';
 
-  const relKongScores = [0, 1, 2, 3].map((relS) => {
-    const absS = relToAbsSeat(relS);
-    if (Array.isArray(payloadData?.netCoinsPerSeat) && typeof payloadData.netCoinsPerSeat[absS] === 'number') {
-      return payloadData.netCoinsPerSeat[absS];
-    }
-    if (Array.isArray(payloadData?.seatKongScores) && typeof payloadData.seatKongScores[absS] === 'number') {
-      return payloadData.seatKongScores[absS];
-    }
-    return seatKongScores.value[relS] || 0;
-  });
-  seatKongScores.value = [...relKongScores];
-  stalemateNetCoins.value = [...relKongScores];
-  if (Array.isArray(payloadData?.kongHistory)) {
-    kongRecords.value = formatKongHistoryRecords(payloadData.kongHistory);
-  }
+  // 流局规则：无人自摸，所有杠牌全部作废，各家均无输赢
+  const hadAnyKong = seatKongScores.value.some((v) => v !== 0) || kongRecords.value.length > 0;
+  seatKongScores.value = [0, 0, 0, 0];
+  stalemateNetCoins.value = [0, 0, 0, 0];
+  playerKongExtra.value = [0, 0, 0];
+  kongRecords.value = [];
 
-  const myKongNet = relKongScores[0] || 0;
-  const kongNote = myKongNet !== 0 ? `（本局杠分 ${myKongNet > 0 ? `+${myKongNet}` : myKongNet} 筹码已结算）` : '';
-  tipMessage.value = `${message}${kongNote}`;
+  if (message.includes('作废') || message.includes('无输赢')) {
+    tipMessage.value = message;
+  } else {
+    tipMessage.value = hadAnyKong
+      ? `${message}（所有杠牌作废，各家无输赢）`
+      : `${message}（各家均无输赢）`;
+  }
 
   emit('move', {
     action: 'draw_stalemate',
@@ -2144,13 +2140,13 @@ function triggerDrawStalemate(message = '牌墙已摸空，荒牌流局！', fro
     isRemote: Boolean(fromServerWs),
     skipWs: true,
     winner: -1,
-    rewardCoins: myKongNet,
+    rewardCoins: 0,
     detail: tipMessage.value,
   });
 
   startSettlementCountdown(payloadData?.settlementExpiresAt, payloadData?.serverTs);
   saveLocalSnapshotNow();
-  emit('game-over', { gameType: 'mahjong', isDraw: true, rewardCoins: myKongNet });
+  emit('game-over', { gameType: 'mahjong', isDraw: true, rewardCoins: 0 });
   if (!fromServerWs && isOnlineMultiplayerRoom.value) {
     sendGameMove('draw_stalemate', { absSeat: mySeat.value });
   }

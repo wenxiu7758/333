@@ -635,20 +635,36 @@ func executeMahjongDrawStalemate(ctx *HubContext, room *RoomState, triggerSeat i
 	if room == nil || room.BoardState == nil || room.BoardState.Phase == "ended" {
 		return
 	}
-	if reasonMsg == "" {
-		reasonMsg = "牌墙抓毕，本局荒庄（流局）！"
-	}
 	bs := room.BoardState
+	if bs.ExtraState == nil {
+		bs.ExtraState = &ExtraBoardState{}
+	}
+	hadKong := len(bs.ExtraState.KongHistory) > 0
+	for i := 0; i < 4 && i < len(bs.SeatKongScores); i++ {
+		if bs.SeatKongScores[i] != 0 {
+			hadKong = true
+		}
+	}
+	if reasonMsg == "" || reasonMsg == "牌墙抓毕，本局荒庄（流局）！" || reasonMsg == "牌墙已摸空，荒牌流局！" {
+		if hadKong {
+			reasonMsg = "牌墙抓毕，本局荒庄流局（所有杠牌作废，各家无输赢）！"
+		} else {
+			reasonMsg = "牌墙抓毕，本局荒庄流局（各家均无输赢）！"
+		}
+	}
+
 	nowTs := nowMs()
 	expiresAt := nowTs + 30000
 	bs.Phase = "ended"
 	bs.IsDraw = true
-	if bs.ExtraState == nil {
-		bs.ExtraState = &ExtraBoardState{}
-	}
 	bs.ExtraState.WallRemaining = 0
 	bs.ExtraState.PendingPengSeat = nil
 	bs.ExtraState.ClaimWindow = nil
+	// 流局规则：无人自摸则所有杠牌全部作废，各家均无输赢
+	zeroScores := [4]int{0, 0, 0, 0}
+	bs.SeatKongScores = []int{0, 0, 0, 0}
+	bs.ExtraState.KongHistory = []MahjongKongRecord{}
+
 	room.Status = "finished"
 	room.SettlementExpiresAt = expiresAt
 	room.MoveCount++
@@ -656,26 +672,14 @@ func executeMahjongDrawStalemate(ctx *HubContext, room *RoomState, triggerSeat i
 	bs.MoveCount = room.MoveCount
 	bs.UpdatedAt = nowTs
 
-	var kongScores [4]int
-	hasKong := false
-	for i := 0; i < 4 && i < len(bs.SeatKongScores); i++ {
-		kongScores[i] = bs.SeatKongScores[i]
-		if kongScores[i] != 0 {
-			hasKong = true
-		}
-	}
-	if hasKong {
-		var zeroRating [4]int
-		ctx.SettleRoomCoins(room, kongScores[:], "mahjong", zeroRating[:])
-	}
-
-	kongHistory := append([]MahjongKongRecord{}, bs.ExtraState.KongHistory...)
+	emptyKongHistory := []MahjongKongRecord{}
 	bs.Settlement = map[string]interface{}{
 		"isDraw":              true,
+		"kongVoided":          true,
 		"message":             reasonMsg,
-		"seatKongScores":      kongScores,
-		"netCoinsPerSeat":     kongScores,
-		"kongHistory":         kongHistory,
+		"seatKongScores":      zeroScores,
+		"netCoinsPerSeat":     zeroScores,
+		"kongHistory":         emptyKongHistory,
 		"settlementExpiresAt": expiresAt,
 	}
 
@@ -686,12 +690,13 @@ func executeMahjongDrawStalemate(ctx *HubContext, room *RoomState, triggerSeat i
 	stEvt := map[string]interface{}{
 		"action":              "draw_stalemate",
 		"isDraw":              true,
+		"kongVoided":          true,
 		"reason":              "wall_exhausted",
 		"message":             reasonMsg,
 		"msg":                 reasonMsg,
-		"seatKongScores":      kongScores,
-		"netCoinsPerSeat":     kongScores,
-		"kongHistory":         kongHistory,
+		"seatKongScores":      zeroScores,
+		"netCoinsPerSeat":     zeroScores,
+		"kongHistory":         emptyKongHistory,
 		"settlementExpiresAt": expiresAt,
 		"serverTs":            nowTs,
 	}
