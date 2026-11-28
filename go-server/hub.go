@@ -3399,7 +3399,7 @@ func (h *Hub) handleSceneJoin(client *WSConn, msg map[string]interface{}) {
 				otherRoom.Players = filterHumanPlayers(kept)
 				if len(otherRoom.Players) == 0 {
 					delete(h.sceneRooms, otherID)
-					if isOtherFinished {
+					if !isDefaultSeedRoomID(otherID) && (isOtherFinished || (authOther != nil && authOther.Status == "waiting")) {
 						delete(h.rooms, otherID)
 					}
 				} else if !isOtherFinished {
@@ -3407,6 +3407,11 @@ func (h *Hub) handleSceneJoin(client *WSConn, msg map[string]interface{}) {
 						otherRoom.Players[idx].Seat = idx
 					}
 					otherRoom.Status = "waiting"
+					if authOther != nil && authOther.Status == "waiting" {
+						cp := make([]ScenePlayer, len(otherRoom.Players))
+						copy(cp, otherRoom.Players)
+						authOther.Players = cp
+					}
 					h.sendSanitizedToRoomLocked(&RoomState{ID: otherRoom.ID, Players: otherRoom.Players}, func(_ int, _ ScenePlayer) interface{} {
 						return map[string]interface{}{
 							"type":       "scene_room_update",
@@ -3809,6 +3814,7 @@ func (h *Hub) handleSceneLeave(client *WSConn, msg map[string]interface{}) {
 	h.clientsMu.Lock()
 	if info := h.presence[client.id]; info != nil {
 		info.GameType = "lobby"
+		info.SceneMode = ""
 		info.LastSeen = nowMs()
 	}
 	h.clientsMu.Unlock()
@@ -3817,10 +3823,32 @@ func (h *Hub) handleSceneLeave(client *WSConn, msg map[string]interface{}) {
 	if leavePID == "" {
 		leavePID = client.scenePlayerID
 	}
+	if leavePID == "" {
+		leavePID = client.authenticatedUserID
+	}
 	leavePName := jsonString(msg, "playerName")
 	targetRoomID := jsonString(msg, "roomId")
 	if targetRoomID == "" {
 		targetRoomID = client.sceneRoomID
+	}
+
+	isSameLeavingPlayer := func(pl ScenePlayer) bool {
+		if pl.SocketID != "" && pl.SocketID == client.id {
+			return true
+		}
+		if leavePID != "" && (pl.ID == leavePID || pl.OriginalID == leavePID || pl.UserID == leavePID) {
+			return true
+		}
+		if client.authenticatedUserID != "" && (pl.ID == client.authenticatedUserID || pl.OriginalID == client.authenticatedUserID || pl.UserID == client.authenticatedUserID) {
+			return true
+		}
+		if client.scenePlayerID != "" && (pl.ID == client.scenePlayerID || pl.OriginalID == client.scenePlayerID) {
+			return true
+		}
+		if leavePName != "" && pl.Name == leavePName {
+			return true
+		}
+		return false
 	}
 
 	findLeaving := func(list []ScenePlayer) int {
@@ -3831,7 +3859,21 @@ func (h *Hub) handleSceneLeave(client *WSConn, msg map[string]interface{}) {
 		}
 		if leavePID != "" {
 			for i, pl := range list {
-				if pl.ID == leavePID || pl.OriginalID == leavePID {
+				if pl.ID == leavePID || pl.OriginalID == leavePID || pl.UserID == leavePID {
+					return i
+				}
+			}
+		}
+		if client.authenticatedUserID != "" {
+			for i, pl := range list {
+				if pl.ID == client.authenticatedUserID || pl.OriginalID == client.authenticatedUserID || pl.UserID == client.authenticatedUserID {
+					return i
+				}
+			}
+		}
+		if client.scenePlayerID != "" {
+			for i, pl := range list {
+				if pl.ID == client.scenePlayerID || pl.OriginalID == client.scenePlayerID {
 					return i
 				}
 			}
@@ -3857,7 +3899,7 @@ func (h *Hub) handleSceneLeave(client *WSConn, msg map[string]interface{}) {
 			continue
 		}
 		lIdx := findLeaving(room.Players)
-		isTarget := lIdx >= 0 && (targetRoomID == "" || id == targetRoomID)
+		isTarget := lIdx >= 0 && (targetRoomID == "" || id == targetRoomID || room.Status == "waiting")
 		if !isTarget {
 			continue
 		}
@@ -3934,12 +3976,28 @@ func (h *Hub) handleSceneLeave(client *WSConn, msg map[string]interface{}) {
 			})
 		} else {
 			wasFinished := room.Status == "finished" || (authRoom != nil && authRoom.BoardState != nil && authRoom.BoardState.Phase == "ended")
-			room.Players = append(room.Players[:lIdx], room.Players[lIdx+1:]...)
-			if client.sceneRoomID == id {
+			keptPlayers := make([]ScenePlayer, 0, len(room.Players))
+			for i, pl := range room.Players {
+				if i == lIdx || isSameLeavingPlayer(pl) {
+					continue
+				}
+				keptPlayers = append(keptPlayers, pl)
+			}
+			room.Players = keptPlayers
+			if client.sceneRoomID == id || targetRoomID == id {
 				client.sceneRoomID = ""
 				client.scenePlayerID = ""
 			}
-			if len(room.Players) == 0 {
+			allRemainingOffline := len(room.Players) > 0 && wasFinished
+			if allRemainingOffline {
+				for _, pl := range room.Players {
+					if !pl.IsDisconnected && !isBotLikePlayer(pl) {
+						allRemainingOffline = false
+						break
+					}
+				}
+			}
+			if len(room.Players) == 0 || allRemainingOffline {
 				delete(h.sceneRooms, id)
 				delete(h.rooms, id)
 			} else if wasFinished {
@@ -3948,7 +4006,7 @@ func (h *Hub) handleSceneLeave(client *WSConn, msg map[string]interface{}) {
 					authRoom.LastWinnerSeat = nil
 					kept := make([]ScenePlayer, 0, len(authRoom.Players))
 					for _, ap := range authRoom.Players {
-						if ap.ID != leavingPl.ID && (ap.SocketID == "" || ap.SocketID != client.id) {
+						if ap.ID != leavingPl.ID && !isSameLeavingPlayer(ap) {
 							kept = append(kept, ap)
 						}
 					}
@@ -4008,13 +4066,28 @@ func (h *Hub) handleSceneLeave(client *WSConn, msg map[string]interface{}) {
 		h.scheduleSnapshot()
 	}
 
+	if client.sceneRoomID != "" && h.sceneRooms[client.sceneRoomID] == nil && h.rooms[client.sceneRoomID] == nil {
+		client.sceneRoomID = ""
+		client.scenePlayerID = ""
+	}
+
 	reqRoomID := jsonString(msg, "roomId")
+	if reqRoomID == "" {
+		reqRoomID = client.sceneRoomID
+	}
 	customRoomUpdated := false
 	var customSafeList []map[string]interface{}
 	if reqRoomID != "" && h.sceneRooms[reqRoomID] == nil {
 		if r := h.rooms[reqRoomID]; r != nil && !isDefaultSeedRoomID(reqRoomID) && r.Status != "playing" && r.Status != "starting" {
 			if idx := findLeaving(r.Players); idx >= 0 {
-				r.Players = append(r.Players[:idx], r.Players[idx+1:]...)
+				keptCustom := make([]ScenePlayer, 0, len(r.Players))
+				for i, pl := range r.Players {
+					if i == idx || isSameLeavingPlayer(pl) {
+						continue
+					}
+					keptCustom = append(keptCustom, pl)
+				}
+				r.Players = keptCustom
 				if client.sceneRoomID == reqRoomID {
 					client.sceneRoomID = ""
 					client.scenePlayerID = ""

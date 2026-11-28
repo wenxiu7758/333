@@ -1017,6 +1017,41 @@ let svgTimer: number | null = null;
 let presenceInterval: any = null;
 
 const sceneWaitingStats = ref<Record<string, any>>({});
+const hasServerSceneStats = ref(false);
+
+function pruneSelfFromSceneStats(mode?: string) {
+  if (!mode || mode.includes('booking')) return;
+  const statsMap = { ...(sceneWaitingStats.value || {}) };
+  const st = statsMap[mode];
+  if (!st) return;
+  const myId = userProfile.id || '';
+  const assignedId = myAssignedPlayerId.value || '';
+  const myName = userProfile.name || '';
+  const existingPlayers: any[] = Array.isArray(st.waitingPlayers) ? st.waitingPlayers : [];
+  const filteredPlayers = existingPlayers.filter((p: any) => {
+    if (!p) return false;
+    if (myId && (p.id === myId || p.originalId === myId || p.userId === myId)) return false;
+    if (assignedId && (p.id === assignedId || p.originalId === assignedId)) return false;
+    if (myName && p.name === myName) return false;
+    return true;
+  });
+  const prevTotal = typeof st.totalInScene === 'number' ? st.totalInScene : existingPlayers.length;
+  const removedCount = existingPlayers.length > filteredPlayers.length
+    ? existingPlayers.length - filteredPlayers.length
+    : 1;
+  const nextTotal = Math.max(0, prevTotal - removedCount);
+  if (nextTotal <= 0) {
+    delete statsMap[mode];
+  } else {
+    statsMap[mode] = {
+      ...st,
+      totalInScene: nextTotal,
+      waitingCount: typeof st.waitingCount === 'number' ? Math.max(0, st.waitingCount - removedCount) : filteredPlayers.length,
+      waitingPlayers: filteredPlayers,
+    };
+  }
+  sceneWaitingStats.value = statsMap;
+}
 
 function updateRealPresence(data: { yansan?: number; shisanshui?: number; mahjong?: number; sceneWaitingStats?: Record<string, any> }) {
   if (!data) return;
@@ -1027,7 +1062,11 @@ function updateRealPresence(data: { yansan?: number; shisanshui?: number; mahjon
   if (shisanshuiMod && typeof data.shisanshui === 'number') shisanshuiMod.onlinePlayers = Math.max(0, data.shisanshui);
   if (mahjongMod && typeof data.mahjong === 'number') mahjongMod.onlinePlayers = Math.max(0, data.mahjong);
   if (data.sceneWaitingStats && typeof data.sceneWaitingStats === 'object') {
+    hasServerSceneStats.value = true;
     sceneWaitingStats.value = data.sceneWaitingStats;
+  } else if (typeof data.yansan === 'number' || typeof data.shisanshui === 'number' || typeof data.mahjong === 'number') {
+    hasServerSceneStats.value = true;
+    sceneWaitingStats.value = {};
   }
 }
 
@@ -1135,18 +1174,17 @@ const sceneCounts = computed<Record<string, number>>(() => {
   };
 
   const statsMap = sceneWaitingStats.value || {};
-  const hasStats = Object.keys(statsMap).length > 0;
+  const hasStats = hasServerSceneStats.value || Object.keys(statsMap).length > 0;
   for (const [mode, st] of Object.entries(statsMap)) {
     if (st && typeof st.totalInScene === 'number') {
       counts[mode] = Math.max(0, st.totalInScene);
     }
   }
 
-  const list = onlineTeahousePlayers.value || [];
-  for (const p of list) {
-    if (p && p.sceneMode && p.sceneMode !== 'hall' && p.sceneMode !== 'lobby' && p.sceneMode !== 'none' && p.sceneMode !== '') {
-      // 非预约实时场以服务端 sceneWaitingStats 权威队列统计为准，防止断连或未入座玩家虚高占位
-      if (!hasStats || p.sceneMode === 'four-booking' || p.sceneMode === 'eight-booking') {
+  if (!hasStats) {
+    const list = onlineTeahousePlayers.value || [];
+    for (const p of list) {
+      if (p && p.sceneMode && p.sceneMode !== 'hall' && p.sceneMode !== 'lobby' && p.sceneMode !== 'none' && p.sceneMode !== '') {
         counts[p.sceneMode] = (counts[p.sceneMode] || 0) + 1;
       }
     }
@@ -1895,29 +1933,38 @@ function enterTeahouseChatroom() {
 }
 
 function onChangeSceneFromChatroom() {
-  if (!isPracticeMode.value && ws && ws.readyState === WebSocket.OPEN && (activeRoomId.value || activeGameType.value)) {
+  const prevGameType = activeGameType.value;
+  const prevSceneMode = activeSceneMode.value;
+  if (!isPracticeMode.value && ws && ws.readyState === WebSocket.OPEN && (activeRoomId.value || prevGameType)) {
     try {
       ws.send(JSON.stringify({
         type: 'scene_leave',
         roomId: activeRoomId.value,
-        gameType: activeGameType.value,
-        sceneMode: activeSceneMode.value,
+        gameType: prevGameType,
+        sceneMode: prevSceneMode,
         playerId: myAssignedPlayerId.value || userProfile.id || 'P-me',
         playerName: userProfile.name,
       }));
     } catch {}
   }
+  pruneSelfFromSceneStats(prevSceneMode);
+  hasSelectedScene.value = false;
   activeRoomId.value = '';
+  activeGameType.value = '';
+  activeSceneMode.value = '';
   currentWaitingRoomPlayers.value = [];
   currentRoomDeal.value = null;
-  if (activeGameType.value === 'mahjong') currentView.value = 'mahjong-scenes';
-  else if (activeGameType.value === 'shisanshui') currentView.value = 'shisanshui-scenes';
-  else if (activeGameType.value === 'yansan') currentView.value = 'yansan-scenes';
+  myAssignedPlayerId.value = '';
+  myAssignedSeat.value = null;
+  notifyPresence('lobby', '');
+  if (prevGameType === 'mahjong') currentView.value = 'mahjong-scenes';
+  else if (prevGameType === 'shisanshui') currentView.value = 'shisanshui-scenes';
   else currentView.value = 'yansan-scenes';
   soundFX.playTap();
 }
 
 function onSelectSceneFromChatroom(gt: string, mode: string) {
+  const prevSceneMode = activeSceneMode.value;
   if (!gt || !mode || mode === 'none' || mode === 'lobby') {
     if (!isPracticeMode.value && ws && ws.readyState === WebSocket.OPEN && (activeRoomId.value || activeGameType.value)) {
       try {
@@ -1925,12 +1972,13 @@ function onSelectSceneFromChatroom(gt: string, mode: string) {
           type: 'scene_leave',
           roomId: activeRoomId.value,
           gameType: activeGameType.value,
-          sceneMode: activeSceneMode.value,
+          sceneMode: prevSceneMode,
           playerId: myAssignedPlayerId.value || userProfile.id || 'P-me',
           playerName: userProfile.name,
         }));
       } catch {}
     }
+    pruneSelfFromSceneStats(prevSceneMode);
     hasSelectedScene.value = false;
     activeRoomId.value = '';
     activeGameType.value = '';
@@ -1941,6 +1989,9 @@ function onSelectSceneFromChatroom(gt: string, mode: string) {
     myAssignedSeat.value = null;
     notifyPresence('lobby', '');
     return;
+  }
+  if (prevSceneMode && prevSceneMode !== mode) {
+    pruneSelfFromSceneStats(prevSceneMode);
   }
   hasSelectedScene.value = true;
   if (gt === 'mahjong') {
@@ -2269,18 +2320,20 @@ function returnToLobby(forceExit: boolean | any = false) {
       return;
     }
   }
+  const prevSceneMode = activeSceneMode.value;
   if (!isPracticeMode.value && ws && ws.readyState === WebSocket.OPEN && (activeRoomId.value || activeGameType.value) && !activeRoomId.value?.startsWith('booking-')) {
     try {
       ws.send(JSON.stringify({
         type: 'scene_leave',
         roomId: activeRoomId.value,
         gameType: activeGameType.value,
-        sceneMode: activeSceneMode.value,
+        sceneMode: prevSceneMode,
         playerId: myAssignedPlayerId.value || userProfile.id || 'P-me',
         playerName: userProfile.name,
       }));
     } catch {}
   }
+  pruneSelfFromSceneStats(prevSceneMode);
   if (activeRoomId.value) {
     try {
       localStorage.removeItem(`mahjong_table_snapshot_${activeRoomId.value}`);

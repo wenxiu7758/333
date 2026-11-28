@@ -317,7 +317,7 @@ type RealPresenceCounts struct {
 	Shisanshui        int                          `json:"shisanshui"`
 	Mahjong           int                          `json:"mahjong"`
 	TotalOnline       int                          `json:"totalOnline"`
-	SceneWaitingStats map[string]*SceneWaitingStat `json:"sceneWaitingStats,omitempty"`
+	SceneWaitingStats map[string]*SceneWaitingStat `json:"sceneWaitingStats"`
 }
 
 func getSceneRequiredCoins(gameType, sceneMode string) int {

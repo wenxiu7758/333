@@ -860,6 +860,7 @@ func setupRoutes(h *Hub, tm *TelegramManager) http.Handler {
 		st := http.StatusBadRequest
 		if ok {
 			st = http.StatusOK
+			go h.broadcastPresenceAndPlayers()
 		}
 		sendJSON(w, st, resData)
 	})
@@ -944,6 +945,7 @@ func setupRoutes(h *Hub, tm *TelegramManager) http.Handler {
 		st := http.StatusBadRequest
 		if ok {
 			st = http.StatusOK
+			go h.broadcastPresenceAndPlayers()
 		}
 		sendJSON(w, st, resData)
 	})
@@ -983,6 +985,7 @@ func setupRoutes(h *Hub, tm *TelegramManager) http.Handler {
 		}
 		resData := h.booking.AdvanceCarriage(jsonString(payload, "sceneMode"), userID, pName, av, jsonBool(payload, "createFresh", false))
 		resData["success"] = true
+		go h.broadcastPresenceAndPlayers()
 		sendJSON(w, http.StatusOK, resData)
 	})
 

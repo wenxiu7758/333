@@ -1500,3 +1500,85 @@ func TestMahjongDrawStalemateVoidsAllKongs(t *testing.T) {
 		}
 	})
 }
+
+func TestSceneLeaveClearsPresenceAndStats(t *testing.T) {
+	withTempWorkspace(t)
+	sm := newStorageManager()
+	t.Cleanup(func() { _ = sm.FlushSync() })
+	bm := newBookingManager(sm)
+	hub := newHub(sm, bm)
+
+	uid := "u-leave-1"
+	c := &WSConn{id: "sock-leave-1", authenticatedUserID: uid, sendCh: make(chan wsFrame, 64)}
+	hub.clientsMu.Lock()
+	hub.clients[c.id] = c
+	hub.presence[c.id] = &ClientPresenceInfo{
+		SocketID:   c.id,
+		PlayerID:   uid,
+		PlayerName: "离座茶客",
+		GameType:   "mahjong",
+		SceneMode:  "hongzhong-6",
+		LastSeen:   nowMs(),
+	}
+	hub.clientsMu.Unlock()
+
+	hub.handleSceneJoin(c, map[string]interface{}{
+		"gameType":   "mahjong",
+		"sceneMode":  "hongzhong-6",
+		"maxPlayers": 4,
+		"player": map[string]interface{}{
+			"id":     uid,
+			"name":   "离座茶客",
+			"avatar": "🀄",
+			"coins":  5000,
+		},
+	})
+
+	if c.sceneRoomID == "" {
+		t.Fatalf("expected c.sceneRoomID populated after scene_join")
+	}
+	statsBefore := hub.getSceneWaitingStats()
+	stBefore := statsBefore["hongzhong-6"]
+	if stBefore == nil || stBefore.WaitingCount != 1 || stBefore.TotalInScene != 1 {
+		t.Fatalf("expected hongzhong-6 waiting/total == 1 before scene_leave, got %+v", stBefore)
+	}
+
+	// Send scene_leave with empty/mismatched roomId (simulates chatroom exit-seat edge case)
+	hub.handleSceneLeave(c, map[string]interface{}{
+		"roomId":     "",
+		"gameType":   "mahjong",
+		"sceneMode":  "hongzhong-6",
+		"playerId":   uid,
+		"playerName": "离座茶客",
+	})
+
+	if c.sceneRoomID != "" || c.scenePlayerID != "" {
+		t.Fatalf("expected c.sceneRoomID & c.scenePlayerID cleared after scene_leave, got room=%q player=%q", c.sceneRoomID, c.scenePlayerID)
+	}
+
+	hub.clientsMu.RLock()
+	pr := hub.presence[c.id]
+	hub.clientsMu.RUnlock()
+	if pr == nil || pr.GameType != "lobby" || pr.SceneMode != "" {
+		t.Fatalf("expected presence reset to lobby with empty SceneMode, got %+v", pr)
+	}
+
+	statsAfter := hub.getSceneWaitingStats()
+	if len(statsAfter) != 0 {
+		t.Fatalf("expected empty sceneWaitingStats after sole player left, got %+v", statsAfter)
+	}
+
+	counts := hub.getRealGamePresence()
+	if counts.Mahjong != 0 {
+		t.Fatalf("expected RealPresenceCounts.Mahjong == 0 after scene_leave, got %d", counts.Mahjong)
+	}
+
+	raw, err := json.Marshal(counts)
+	if err != nil {
+		t.Fatalf("marshal RealPresenceCounts: %v", err)
+	}
+	if !strings.Contains(string(raw), `"sceneWaitingStats":{}`) {
+		t.Fatalf("expected JSON to explicitly contain \"sceneWaitingStats\":{} (not omitted), got %s", string(raw))
+	}
+}
+

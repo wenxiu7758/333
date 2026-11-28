@@ -1289,15 +1289,24 @@ const allSceneListWithStats = computed(() => {
   return ALL_SCENE_DEFINITIONS.map((s) => {
     const st = statsMap[s.mode];
     const isEightSSS = s.gameType === 'shisanshui' && s.mode.includes('eight');
-    const rawCount = st && typeof st.totalInScene === 'number' ? st.totalInScene : (props.sceneCounts[s.mode] || 0);
+    const isSelfInScene = Boolean(hasJoinedScene.value && props.activeSceneMode === s.mode);
+    let rawCount = st && typeof st.totalInScene === 'number' ? st.totalInScene : (props.sceneCounts[s.mode] || 0);
+    if (isSelfInScene && currentPlayers.value.length > rawCount) {
+      rawCount = currentPlayers.value.length;
+    }
     const count = Math.min(s.max, Math.max(0, rawCount));
     const isInGame = Boolean(st?.isInGame);
     const isJoinable = st ? Boolean(st.isJoinable) : count < s.max;
 
     let isHiddenInList = false;
-    if (isEightSSS) {
+    if (count <= 0) {
+      // 场景实时人数仅显示有玩家在的房间，空房间不显示
+      isHiddenInList = true;
+    } else if (isEightSSS) {
+      // 十三张八人场：未满8人前即使已在游戏中也继续显示，满员8/8再隐藏
       isHiddenInList = count >= s.max || !isJoinable;
     } else {
+      // 其他4人场：满员或游戏中的房间不显示
       isHiddenInList = isInGame || count >= s.max || !isJoinable;
     }
 
@@ -1343,15 +1352,11 @@ const allSceneListWithStats = computed(() => {
 });
 
 const activeScenesCount = computed(() => {
-  return allSceneListWithStats.value.filter(
-    (s) => !s.isHiddenInList || (props.activeSceneMode && s.mode === props.activeSceneMode)
-  ).length;
+  return allSceneListWithStats.value.filter((s) => !s.isHiddenInList).length;
 });
 
 const displayedSceneList = computed(() => {
-  let list = allSceneListWithStats.value.filter(
-    (s) => !s.isHiddenInList || (props.activeSceneMode && s.mode === props.activeSceneMode)
-  );
+  let list = allSceneListWithStats.value.filter((s) => !s.isHiddenInList);
 
   if (sceneCategoryTab.value !== 'all') {
     list = list.filter((s) => s.gameType === sceneCategoryTab.value);
@@ -1373,7 +1378,11 @@ const lobbyPlayerCount = computed(() => {
 function quickEnterScene(gameType: string, sceneMode: string) {
   if (soundPromptEnabled.value) soundFX.playTap();
   if (!gameType && !sceneMode) {
-    // 明确点击顶部横幅退出座位按钮，触发离座离场
+    // 明确点击顶部横幅退出座位按钮，清理本地缓存并触发离座离场
+    currentPlayers.value = [];
+    currentRoomId.value = '';
+    currentRoomDeal.value = null;
+    isStarting.value = false;
     emit('select-scene', '', '');
     return;
   }
