@@ -1185,3 +1185,233 @@ func TestStaticServingSecurityAndCache(t *testing.T) {
 		t.Fatalf("expected frontendHash=deadbeef1234, got %v", health["frontendHash"])
 	}
 }
+
+func TestMahjongMultiplayerLifecycleAndLianzhuang(t *testing.T) {
+	withTempWorkspace(t)
+	sm := newStorageManager()
+	t.Cleanup(func() { _ = sm.FlushSync() })
+	bm := newBookingManager(sm)
+	hub := newHub(sm, bm)
+
+	// 1. Seed 4 human user profiles and connect 4 sockets
+	conns := make([]*WSConn, 4)
+	for i := 0; i < 4; i++ {
+		uid := fmt.Sprintf("u-mj-%d", i)
+		sm.WithDBWrite(func(db *DatabaseSchema) bool {
+			db.Profiles[uid] = &UserProfile{
+				ID:     uid,
+				Name:   fmt.Sprintf("牌友%d", i),
+				Avatar: "🀄",
+				Coins:  5000,
+				Rating: 1900,
+				Level:  3,
+			}
+			return true
+		})
+		c := &WSConn{id: fmt.Sprintf("sock-mj-%d", i), authenticatedUserID: uid, sendCh: make(chan wsFrame, 64)}
+		conns[i] = c
+		hub.clientsMu.Lock()
+		hub.clients[c.id] = c
+		hub.clientsMu.Unlock()
+	}
+
+	for i := 0; i < 4; i++ {
+		hub.handleSceneJoin(conns[i], map[string]interface{}{
+			"gameType":   "mahjong",
+			"sceneMode":  "hongzhong-6",
+			"maxPlayers": 4,
+			"playerId":   fmt.Sprintf("u-mj-%d", i),
+			"playerName": fmt.Sprintf("牌友%d", i),
+			"avatar":     "🀄",
+		})
+	}
+
+	roomID := conns[0].sceneRoomID
+	if roomID == "" {
+		t.Fatalf("expected 4 players to be matched into a Mahjong room")
+	}
+
+	hub.roomMu.Lock()
+	room := hub.rooms[roomID]
+	sr := hub.sceneRooms[roomID]
+	if room == nil || sr == nil || room.Deal == nil {
+		hub.roomMu.Unlock()
+		t.Fatalf("expected authoritative room and deal to be created")
+	}
+	room.Status = "playing"
+	sr.Status = "playing"
+	room.BoardState.Phase = "playing"
+	dealer := room.Deal.DealerSeat
+	if dealer < 0 || dealer >= 4 {
+		hub.roomMu.Unlock()
+		t.Fatalf("invalid dealer seat %d", dealer)
+	}
+	if len(room.Deal.MahjongSeatCards[dealer]) != 14 {
+		hub.roomMu.Unlock()
+		t.Fatalf("expected dealer seat %d to have 14 tiles, got %d", dealer, len(room.Deal.MahjongSeatCards[dealer]))
+	}
+	if len(room.Deal.RemainingWall) != 83 {
+		hub.roomMu.Unlock()
+		t.Fatalf("expected 83 remaining wall tiles, got %d", len(room.Deal.RemainingWall))
+	}
+
+	// Verify sanitizeDealForSeat hides opponents' tiles
+	sDealMap := sanitizeDealForSeat(room.Deal, 0)
+	rawSeatCards := sDealMap["seatCards"].(map[int][]MahjongTile)
+	oppSeat := (dealer + 1) % 4
+	if oppSeat == 0 {
+		oppSeat = 1
+	}
+	for _, tile := range rawSeatCards[oppSeat] {
+		if !tile.Hidden {
+			hub.roomMu.Unlock()
+			t.Fatalf("expected opponent tile in seat %d to be masked for seat 0", oppSeat)
+		}
+	}
+
+	// 2. Setup deterministic Peng -> Kong -> Hu flow for seat 2 (non-dealer or dealer)
+	claimSeat := (dealer + 2) % 4
+	discTile := MahjongTile{ID: "wan-3-0", Type: "wan", Value: 3, Text: "三万", Color: "#DC2626"}
+	room.Deal.MahjongSeatCards[dealer][0] = discTile
+	room.Deal.MahjongSeatCards[claimSeat] = []MahjongTile{
+		{ID: "wan-3-1", Type: "wan", Value: 3, Text: "三万"},
+		{ID: "wan-3-2", Type: "wan", Value: 3, Text: "三万"},
+		{ID: "tiao-2-0", Type: "tiao", Value: 2, Text: "二条"},
+		{ID: "tiao-3-0", Type: "tiao", Value: 3, Text: "三条"},
+		{ID: "tiao-4-0", Type: "tiao", Value: 4, Text: "四条"},
+		{ID: "tong-5-0", Type: "tong", Value: 5, Text: "五筒"},
+		{ID: "tong-6-0", Type: "tong", Value: 6, Text: "六筒"},
+		{ID: "tong-7-0", Type: "tong", Value: 7, Text: "七筒"},
+		{ID: "wan-8-0", Type: "wan", Value: 8, Text: "八万"},
+		{ID: "wan-8-1", Type: "wan", Value: 8, Text: "八万"},
+		{ID: "wan-9-0", Type: "wan", Value: 9, Text: "九万"},
+		{ID: "wan-9-1", Type: "wan", Value: 9, Text: "九万"},
+		{ID: "wan-9-2", Type: "wan", Value: 9, Text: "九万"},
+	}
+
+	// Dealer discards 三万 -> opens ClaimWindow including claimSeat
+	handleMahjongGameMove(hub.ctx, conns[dealer], room, dealer, "discard", map[string]interface{}{
+		"action": "discard",
+		"seat":   dealer,
+		"tile":   discTile,
+	})
+	if room.BoardState.ExtraState.ClaimWindow == nil {
+		hub.roomMu.Unlock()
+		t.Fatalf("expected ClaimWindow to open when claimSeat holds 2 copies of discarded tile")
+	}
+
+	// ClaimSeat performs Peng
+	handleMahjongGameMove(hub.ctx, conns[claimSeat], room, claimSeat, "peng", map[string]interface{}{
+		"action":          "peng",
+		"seat":            claimSeat,
+		"tile":            discTile,
+		"targetDiscardId": discTile.ID,
+	})
+	if room.TurnSeat != claimSeat || len(room.BoardState.ExtraState.MahjongMelds[claimSeat]) != 1 {
+		hub.roomMu.Unlock()
+		t.Fatalf("expected claimSeat %d to hold turn and 1 meld after peng", claimSeat)
+	}
+
+	// Give claimSeat 4x 九万 (7 + 4 = 11 tiles, 3k+2) and verify An-Gang broadcasts kongHistory and updates SeatKongScores
+	room.Deal.MahjongSeatCards[claimSeat] = append(room.Deal.MahjongSeatCards[claimSeat][:7],
+		MahjongTile{ID: "wan-9-0", Type: "wan", Value: 9, Text: "九万"},
+		MahjongTile{ID: "wan-9-1", Type: "wan", Value: 9, Text: "九万"},
+		MahjongTile{ID: "wan-9-2", Type: "wan", Value: 9, Text: "九万"},
+		MahjongTile{ID: "wan-9-3", Type: "wan", Value: 9, Text: "九万"},
+	)
+	room.Deal.RemainingWall = append(room.Deal.RemainingWall, MahjongTile{ID: "zi-5-0", Type: "zi", Value: 5, Text: "红中", IsRedDragon: true})
+	// Drain buffered messages before gang
+	for _, c := range conns {
+	drainBeforeGang:
+		for {
+			select {
+			case <-c.sendCh:
+			default:
+				break drainBeforeGang
+			}
+		}
+	}
+
+	handleMahjongGameMove(hub.ctx, conns[claimSeat], room, claimSeat, "gang", map[string]interface{}{
+		"action":   "gang",
+		"seat":     claimSeat,
+		"gangType": "an",
+		"tile":     MahjongTile{ID: "wan-9-0", Type: "wan", Value: 9, Text: "九万"},
+	})
+	if room.BoardState.SeatKongScores[claimSeat] != 30 || len(room.BoardState.ExtraState.KongHistory) != 1 {
+		hub.roomMu.Unlock()
+		t.Fatalf("expected An-Gang to add +30 score and record kongHistory, got %v / %d", room.BoardState.SeatKongScores, len(room.BoardState.ExtraState.KongHistory))
+	}
+	foundKongHistoryBroadcast := false
+drainGang:
+	for {
+		select {
+		case f := <-conns[dealer].sendCh:
+			var m map[string]interface{}
+			if json.Unmarshal(f.data, &m) == nil && m["type"] == "game_event" {
+				if ev, ok := m["event"].(map[string]interface{}); ok && ev["action"] == "gang" {
+					if kh, ok := ev["kongHistory"].([]interface{}); ok && len(kh) == 1 {
+						foundKongHistoryBroadcast = true
+					}
+				}
+			}
+		default:
+			break drainGang
+		}
+	}
+	if !foundKongHistoryBroadcast {
+		hub.roomMu.Unlock()
+		t.Fatalf("expected gang game_event broadcast to include kongHistory")
+	}
+
+	// Setup winning hand (2 melds + 8 tiles forming 2 melds + 1 pair) for claimSeat and trigger Hu
+	room.Deal.MahjongSeatCards[claimSeat] = []MahjongTile{
+		{ID: "tiao-2-0", Type: "tiao", Value: 2, Text: "二条"},
+		{ID: "tiao-3-0", Type: "tiao", Value: 3, Text: "三条"},
+		{ID: "tiao-4-0", Type: "tiao", Value: 4, Text: "四条"},
+		{ID: "tong-5-0", Type: "tong", Value: 5, Text: "五筒"},
+		{ID: "tong-6-0", Type: "tong", Value: 6, Text: "六筒"},
+		{ID: "tong-7-0", Type: "tong", Value: 7, Text: "七筒"},
+		{ID: "wan-8-0", Type: "wan", Value: 8, Text: "八万"},
+		{ID: "wan-8-1", Type: "wan", Value: 8, Text: "八万"},
+	}
+	handleMahjongGameMove(hub.ctx, conns[claimSeat], room, claimSeat, "hu", map[string]interface{}{
+		"action": "hu",
+		"seat":   claimSeat,
+	})
+	if room.BoardState.Phase != "ended" || sr.LastWinnerSeat == nil || *sr.LastWinnerSeat != claimSeat {
+		hub.roomMu.Unlock()
+		t.Fatalf("expected phase ended and LastWinnerSeat=%d, got phase=%s lastWinner=%v", claimSeat, room.BoardState.Phase, sr.LastWinnerSeat)
+	}
+	hub.roomMu.Unlock()
+
+	// Verify DB coin settlement stays strictly zero-sum across all 4 players
+	totalCoins := 0
+	sm.WithDBRead(func(db *DatabaseSchema) {
+		for i := 0; i < 4; i++ {
+			uid := fmt.Sprintf("u-mj-%d", i)
+			if p := db.Profiles[uid]; p != nil {
+				totalCoins += p.Coins
+			}
+		}
+	})
+	if totalCoins != 20000 {
+		t.Fatalf("expected zero-sum coin settlement totaling 20000, got %d", totalCoins)
+	}
+
+	// 3. All 4 players click ready -> round 2 starts with 连庄 (DealerSeat == claimSeat)
+	for i := 0; i < 4; i++ {
+		hub.handleScenePlayerReady(conns[i], map[string]interface{}{
+			"roomId":     roomID,
+			"playerId":   fmt.Sprintf("u-mj-%d", i),
+			"isReady":    true,
+		}, "scene_player_ready")
+	}
+
+	hub.roomMu.Lock()
+	defer hub.roomMu.Unlock()
+	if room.RoundIndex != 2 || room.Deal == nil || room.Deal.DealerSeat != claimSeat || room.TurnSeat != claimSeat {
+		t.Fatalf("expected round 2 consecutive dealer (连庄) seat %d, got round=%d dealer=%d turn=%d",
+			claimSeat, room.RoundIndex, room.Deal.DealerSeat, room.TurnSeat)
+	}
+}

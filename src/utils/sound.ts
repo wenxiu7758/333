@@ -911,10 +911,18 @@ class SoundEffects {
     // 出牌瞬间立即停掉旧语音，确保语音播报与最新出牌动作 100% 同步！
     this.stopCurrentVoice();
 
-    // 首次调用时在后台静默预热加载全部经典棋牌本地离线音频
+    // 首次调用时按当前语音所属棋牌类别在后台错峰预热，避免一次性并发解码全库上百个音频阻塞主线程
     if (!this.isPreloadingStarted) {
       this.isPreloadingStarted = true;
-      setTimeout(() => this.preloadCommonPhrases(), 200);
+      const scope: 'mahjong' | 'yansan' | 'shisanshui' | 'core' =
+        clean in MAHJONG_AUDIO_MAP
+          ? 'mahjong'
+          : clean in SHISANSHUI_AUDIO_MAP
+          ? 'shisanshui'
+          : clean in YANSAN_AUDIO_MAP
+          ? 'yansan'
+          : 'core';
+      setTimeout(() => this.preloadCommonPhrases(scope), 300);
     }
 
     const ctx = this.getContext();
@@ -1074,13 +1082,30 @@ class SoundEffects {
     osc.stop(now + 0.15);
   }
 
-  // 静默预加载全部经典棋牌离线语音，进入牌局后出牌 0ms 瞬间报牌
-  public async preloadCommonPhrases() {
-    if (typeof window === 'undefined') return;
-    const ctx = this.getContext();
+  private preloadedScopes = new Set<string>();
 
-    // 收集所有唯一的本地音频静态文件路径
-    const uniqueAudioUrls = Array.from(new Set(Object.values(LOCAL_AUDIO_MAP)));
+  // 按当前对局类型分批错峰预加载本地离线语音，避免同时解码上百条跨游戏音频导致中盘卡顿
+  public async preloadCommonPhrases(scope: 'mahjong' | 'yansan' | 'shisanshui' | 'core' | 'all' = 'core') {
+    if (typeof window === 'undefined') return;
+    if (this.preloadedScopes.has(scope)) return;
+    this.preloadedScopes.add(scope);
+    this.isPreloadingStarted = true;
+
+    const ctx = this.getContext();
+    let targetMap: Record<string, string>;
+    if (scope === 'mahjong') {
+      targetMap = MAHJONG_AUDIO_MAP;
+    } else if (scope === 'yansan') {
+      targetMap = YANSAN_AUDIO_MAP;
+    } else if (scope === 'shisanshui') {
+      targetMap = SHISANSHUI_AUDIO_MAP;
+    } else if (scope === 'all') {
+      targetMap = LOCAL_AUDIO_MAP;
+    } else {
+      targetMap = { 签到: '/audio/checkin.mp3', 打和: '/audio/tie.mp3' };
+    }
+
+    const uniqueAudioUrls = Array.from(new Set(Object.values(targetMap)));
 
     for (const audioPath of uniqueAudioUrls) {
       if (this.ttsBufferCache.has(audioPath)) continue;
@@ -1090,15 +1115,13 @@ class SoundEffects {
         if (res.ok) {
           const buf = await res.arrayBuffer();
           if (ctx && buf.byteLength > 200) {
-            ctx
-              .decodeAudioData(buf.slice(0))
-              .then((decoded) => {
-                this.ttsBufferCache.set(audioPath, decoded);
-              })
-              .catch(() => {});
+            const decoded = await ctx.decodeAudioData(buf.slice(0));
+            this.ttsBufferCache.set(audioPath, decoded);
           }
         }
       } catch {}
+      // 让出主线程时间片，避免连续 decodeAudioData 抢占渲染帧
+      await new Promise((r) => setTimeout(r, 25));
     }
   }
 

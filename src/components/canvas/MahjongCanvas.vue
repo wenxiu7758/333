@@ -849,6 +849,7 @@ function shouldSmartPeng(hand: MahjongTile[], tile: MahjongTile, botIdx?: number
 
 function waitForPlayerClaim(next: () => void) {
   stopClaimCountdown();
+  stopTurnCountdown();
   if (hasWon.value || showSettlement.value || isDrawStalemate.value || dealingPhase.value !== 'playing') return;
   if (passedDiscardId.value && lastDiscarded.value && passedDiscardId.value === lastDiscarded.value.id) {
     if (!(isOnlineMultiplayerRoom.value && props.ws && props.ws.readyState === WebSocket.OPEN)) {
@@ -953,10 +954,12 @@ function findBotSmartBestDiscard(hand: MahjongTile[], botIdx: number): number {
 function checkAutoHostTurn() {
   stopTurnCountdown();
   if (!isAutoHost.value || turnPlayer.value !== 0 || hasWon.value || isDrawStalemate.value) return;
+  if (isOnlineMultiplayerRoom.value && (!props.ws || props.ws.readyState !== WebSocket.OPEN)) return;
   if (isOnlineDrawPending || isOnlinePengPending || isOnlineGangPending || isOnlineHuPending || isWaitingServerClaimWindow.value) return;
   if (autoHostTimer) clearTimeout(autoHostTimer);
   autoHostTimer = setTimeout(() => {
     if (!isAutoHost.value || turnPlayer.value !== 0 || hasWon.value || isDrawStalemate.value) return;
+    if (isOnlineMultiplayerRoom.value && (!props.ws || props.ws.readyState !== WebSocket.OPEN)) return;
     if (isOnlineDrawPending || isOnlinePengPending || isOnlineGangPending || isOnlineHuPending || isWaitingServerClaimWindow.value) return;
     if (canHu.value) {
       handleHu();
@@ -2609,6 +2612,11 @@ function onCanvasClick(e: MouseEvent | PointerEvent) {
       if (selectedIndex.value === i) {
         // Discard tile!
         if (turnPlayer.value !== 0 || myHand.value.length % 3 !== 2) return;
+        if (isOnlineMultiplayerRoom.value && (!props.ws || props.ws.readyState !== WebSocket.OPEN)) {
+          tipMessage.value = '🌐 网络重连中，请稍候出牌...';
+          drawTable();
+          return;
+        }
         stopTurnCountdown();
         pendingPengTurn.value = null;
         const discarded = myHand.value.splice(i, 1)[0];
@@ -2645,7 +2653,12 @@ function handleDraw() {
   if (hasWon.value || showSettlement.value || isDrawStalemate.value || dealingPhase.value !== 'playing') return;
   if (myHand.value.length % 3 !== 1) return;
   turnPlayer.value = 0;
-  if (isOnlineMultiplayerRoom.value && props.ws && props.ws.readyState === WebSocket.OPEN) {
+  if (isOnlineMultiplayerRoom.value) {
+    if (!props.ws || props.ws.readyState !== WebSocket.OPEN) {
+      tipMessage.value = '🌐 网络重连中，请稍候抓牌...';
+      drawTable();
+      return;
+    }
     if (wallCount.value <= 0) {
       sendGameMove('draw', { absSeat: mySeat.value, wallRemaining: 0 });
       return;
@@ -2691,6 +2704,11 @@ function handleDraw() {
 
 function handleDiscardSelected() {
   if (selectedIndex.value === null || myHand.value.length % 3 !== 2 || turnPlayer.value !== 0 || dealingPhase.value !== 'playing') return;
+  if (isOnlineMultiplayerRoom.value && (!props.ws || props.ws.readyState !== WebSocket.OPEN)) {
+    tipMessage.value = '🌐 网络重连中，请稍候出牌...';
+    drawTable();
+    return;
+  }
   stopTurnCountdown();
   pendingPengTurn.value = null;
   const discarded = myHand.value.splice(selectedIndex.value, 1)[0];
@@ -2715,7 +2733,14 @@ function handleDiscardSelected() {
 function handlePeng() {
   if (!canPeng.value || !lastDiscarded.value) return;
   if (myHand.value.length % 3 !== 1) return;
-  if (isOnlineMultiplayerRoom.value && (isOnlinePengPending || isOnlineGangPending || isOnlineHuPending)) return;
+  if (isOnlineMultiplayerRoom.value) {
+    if (!props.ws || props.ws.readyState !== WebSocket.OPEN) {
+      tipMessage.value = '🌐 网络重连中，请稍候碰牌...';
+      drawTable();
+      return;
+    }
+    if (isOnlinePengPending || isOnlineGangPending || isOnlineHuPending) return;
+  }
   stopClaimCountdown();
   isClaiming.value = false;
   isWaitingServerClaimWindow.value = false;
@@ -2769,7 +2794,14 @@ function handlePeng() {
 function handleGang() {
   const hasWallTiles = isOnlineMultiplayerRoom.value ? wallCount.value > 0 : (wallPool.length > 0 && wallCount.value > 0);
   if (!canGang.value || !hasWallTiles) return;
-  if (isOnlineMultiplayerRoom.value && (isOnlineGangPending || isOnlinePengPending || isOnlineHuPending)) return;
+  if (isOnlineMultiplayerRoom.value) {
+    if (!props.ws || props.ws.readyState !== WebSocket.OPEN) {
+      tipMessage.value = '🌐 网络重连中，请稍候杠牌...';
+      drawTable();
+      return;
+    }
+    if (isOnlineGangPending || isOnlinePengPending || isOnlineHuPending) return;
+  }
   stopClaimCountdown();
   isClaiming.value = false;
   isWaitingServerClaimWindow.value = false;
@@ -2938,7 +2970,12 @@ function handleGang() {
 
 function submitOrTriggerMyHu(isFourHz: boolean) {
   if (hasWon.value || showSettlement.value || isDrawStalemate.value || dealingPhase.value === 'settled') return;
-  if (isOnlineMultiplayerRoom.value && props.ws && props.ws.readyState === WebSocket.OPEN) {
+  if (isOnlineMultiplayerRoom.value) {
+    if (!props.ws || props.ws.readyState !== WebSocket.OPEN) {
+      tipMessage.value = '🌐 网络重连中，请稍候和牌...';
+      drawTable();
+      return;
+    }
     if (isOnlineHuPending) return;
     isOnlineHuPending = true;
     armOnlinePendingWatchdog();
@@ -2978,7 +3015,7 @@ function runOpponentTurns() {
   passTurnToNext(0);
 }
 
-function findPracticeBotClaimSeat(fromRelSeat: number): number | null {
+function findPracticeBotClaimSeat(fromRelSeat: number): { seat: number; claimType: 'ming' | 'peng' } | null {
   if (!props.isPracticeMode || !lastDiscarded.value) return null;
   const d = lastDiscarded.value;
   if (isHongzhongMode.value && isHongzhong(d)) return null;
@@ -2994,10 +3031,10 @@ function findPracticeBotClaimSeat(fromRelSeat: number): number | null {
     if (matches.length < 2) continue;
     const botCtx = getBotAiContext(bIdx);
     if (matches.length >= 3 && wallPool.length > 0 && shouldSmartKongHand(botHand, d, 'ming', isHongzhongMode.value, botCtx)) {
-      return candSeat;
+      return { seat: candSeat, claimType: 'ming' };
     }
     if (shouldSmartPeng(botHand, d, bIdx)) {
-      return candSeat;
+      return { seat: candSeat, claimType: 'peng' };
     }
   }
   return null;
@@ -3011,8 +3048,9 @@ function passTurnToNext(fromRelSeat: number) {
 
   // 练习模式：检查场上任意非出牌方机器人是否可以明杠或碰牌截击（不仅限于下家）
   if (props.isPracticeMode && lastDiscarded.value) {
-    const claimBotSeat = findPracticeBotClaimSeat(fromRelSeat);
-    if (claimBotSeat !== null) {
+    const claimResult = findPracticeBotClaimSeat(fromRelSeat);
+    if (claimResult !== null) {
+      const claimBotSeat = claimResult.seat;
       turnPlayer.value = claimBotSeat;
       startTurnCountdown();
       drawTable();
@@ -3022,7 +3060,7 @@ function passTurnToNext(fromRelSeat: number) {
         if (hasWon.value || showSettlement.value || dealingPhase.value !== 'playing') return;
         botPlay(claimBotSeat, () => {
           passTurnToNext(claimBotSeat);
-        });
+        }, claimResult.claimType);
       }, claimDelay);
       botActionTimers.push(t);
       return;
@@ -3067,7 +3105,7 @@ function passTurnToNext(fromRelSeat: number) {
   }
 }
 
-function botPlay(seat: number, next: () => void) {
+function botPlay(seat: number, next: () => void, preClaimedType?: 'ming' | 'peng') {
   if (!props.isPracticeMode) return;
   if (hasWon.value || showSettlement.value || isDrawStalemate.value || dealingPhase.value !== 'playing') return;
   const botIdx = seat - 1; // 0=East, 1=North, 2=West
@@ -3080,8 +3118,12 @@ function botPlay(seat: number, next: () => void) {
     const matches = botHand.filter(c => c.type === d.type && c.value === d.value);
     const canMeld = !(isHongzhongMode.value && isHongzhong(d));
 
-    // ② 明杠 (手牌持 3 张同牌 + 抓到他人打出牌，牌墙有余牌可补且向听引擎判定合算才杠)
-    if (canMeld && wallPool.length > 0 && matches.length === 3 && shouldSmartKongHand(botHand, d, 'ming', isHongzhongMode.value, botCtx)) {
+    // ② 明杠 (若已由 findPracticeBotClaimSeat 预先算定则跳过重复推演)
+    const shouldMing =
+      preClaimedType === 'ming'
+        ? canMeld && wallPool.length > 0 && matches.length === 3
+        : preClaimedType === undefined && canMeld && wallPool.length > 0 && matches.length === 3 && shouldSmartKongHand(botHand, d, 'ming', isHongzhongMode.value, botCtx);
+    if (shouldMing) {
       const fromSeat = typeof d.discardBy === 'number' ? d.discardBy : -1;
       const takeThree = matches.slice(0, 3);
       const rmIds = new Set(takeThree.map(c => c.id));
@@ -3147,8 +3189,12 @@ function botPlay(seat: number, next: () => void) {
       return;
     }
 
-    // ③ 碰牌 (手牌持 2 张同牌，依据向听数与有效进张推理)
-    if (canMeld && matches.length >= 2 && shouldSmartPeng(botHand, d, botIdx)) {
+    // ③ 碰牌 (若已由 findPracticeBotClaimSeat 预先算定则跳过重复推演)
+    const shouldPeng =
+      preClaimedType === 'peng'
+        ? canMeld && matches.length >= 2
+        : preClaimedType === undefined && canMeld && matches.length >= 2 && shouldSmartPeng(botHand, d, botIdx);
+    if (shouldPeng) {
       const takeTwo = matches.slice(0, 2);
       const rmIds = new Set(takeTwo.map(c => c.id));
       oppHands.value[botIdx] = botHand.filter(c => !rmIds.has(c.id));
@@ -3978,6 +4024,9 @@ function onWsMessage(ev: MessageEvent) {
 
       if (evtAbsSeat >= 0 && evtAbsSeat !== mySeat.value) {
         handleRemoteGameEvent(evtAbsSeat, evt);
+        if (Array.isArray(msg.boardState?.extraState?.kongHistory)) {
+          kongRecords.value = formatKongHistoryRecords(msg.boardState.extraState.kongHistory);
+        }
         if (msg.boardState) {
           syncOpponentsFromBoardState(msg.boardState);
         }
@@ -4078,8 +4127,9 @@ function onWsMessage(ev: MessageEvent) {
               seatKongScores.value[relS] = evt.seatKongScores[relToAbsSeat(relS)] || 0;
             }
           }
-          if (Array.isArray(evt.kongHistory)) {
-            kongRecords.value = formatKongHistoryRecords(evt.kongHistory);
+          const kh = Array.isArray(evt.kongHistory) ? evt.kongHistory : msg.boardState?.extraState?.kongHistory;
+          if (Array.isArray(kh)) {
+            kongRecords.value = formatKongHistoryRecords(kh);
           }
           if (evt.suppTile) {
             if (lastOptimisticSuppTileId && evt.suppTile.id !== lastOptimisticSuppTileId) {
@@ -4218,6 +4268,7 @@ watch(
 
 onMounted(() => {
   preloadMahjongAssets();
+  setTimeout(() => soundFX.preloadCommonPhrases('mahjong'), 800);
   cleanupMahjongLoader = onMahjongAssetsLoaded(() => {
     drawTable();
   });

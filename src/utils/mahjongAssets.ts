@@ -5,6 +5,42 @@
 const mahjongImageCache = new Map<string, HTMLImageElement>();
 const loadingCallbacks = new Set<() => void>();
 
+// Offscreen rasterized tile sprite cache (eliminates ~120 SVG re-rasterizations per frame)
+const MAX_TILE_SPRITE_CACHE = 420;
+const tileSpriteCache = new Map<string, { canvas: HTMLCanvasElement; pad: number }>();
+
+function getOrCreateCachedSprite(
+  cacheKey: string,
+  logicalW: number,
+  logicalH: number,
+  dpr: number,
+  pad: number,
+  drawFn: (sCtx: CanvasRenderingContext2D) => void
+): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  const cached = tileSpriteCache.get(cacheKey);
+  if (cached) return cached.canvas;
+
+  const off = document.createElement('canvas');
+  off.width = Math.max(1, Math.ceil((logicalW + pad) * dpr));
+  off.height = Math.max(1, Math.ceil((logicalH + pad) * dpr));
+  const sCtx = off.getContext('2d');
+  if (!sCtx) return null;
+
+  sCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  drawFn(sCtx);
+
+  if (tileSpriteCache.size >= MAX_TILE_SPRITE_CACHE) {
+    let evictCount = 80;
+    for (const k of tileSpriteCache.keys()) {
+      tileSpriteCache.delete(k);
+      if (--evictCount <= 0) break;
+    }
+  }
+  tileSpriteCache.set(cacheKey, { canvas: off, pad });
+  return off;
+}
+
 export function onMahjongAssetsLoaded(cb: () => void) {
   loadingCallbacks.add(cb);
   return () => {
@@ -99,28 +135,19 @@ export function preloadMahjongAssets() {
   }
 }
 
-export function renderMahjongTileBack(
+function drawMahjongTileBackRaw(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
   w: number,
   h: number,
   options?: {
-    scaleY?: number;
     showShadow?: boolean;
     borderColor?: string;
     borderWidth?: number;
   }
 ) {
   const r = Math.max(3, Math.floor(w * 0.12));
-  const scaleY = options?.scaleY ?? 1;
-
-  ctx.save();
-  if (scaleY !== 1) {
-    ctx.translate(x + w / 2, y + h / 2);
-    ctx.scale(1, scaleY);
-    ctx.translate(-(x + w / 2), -(y + h / 2));
-  }
 
   // 3D Depth Shadow
   if (options?.showShadow !== false) {
@@ -167,14 +194,48 @@ export function renderMahjongTileBack(
   ctx.lineTo(cx - sz * 0.8, cy);
   ctx.closePath();
   ctx.fill();
+}
 
+export function renderMahjongTileBack(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  options?: {
+    scaleY?: number;
+    showShadow?: boolean;
+    borderColor?: string;
+    borderWidth?: number;
+  }
+) {
+  const scaleY = options?.scaleY ?? 1;
+  const showShadow = options?.showShadow !== false;
+  const pad = showShadow ? 3 : 1;
+
+  if (scaleY === 1 && typeof window !== 'undefined') {
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const key = `back|${w}x${h}|${dpr}|${showShadow ? 1 : 0}|${options?.borderColor || ''}|${options?.borderWidth || 1}`;
+    const sprite = getOrCreateCachedSprite(key, w, h, dpr, pad, (sCtx) => {
+      drawMahjongTileBackRaw(sCtx, 0, 0, w, h, options);
+    });
+    if (sprite) {
+      ctx.drawImage(sprite, x, y, w + pad, h + pad);
+      return;
+    }
+  }
+
+  ctx.save();
+  if (scaleY !== 1) {
+    ctx.translate(x + w / 2, y + h / 2);
+    ctx.scale(1, scaleY);
+    ctx.translate(-(x + w / 2), -(y + h / 2));
+  }
+  drawMahjongTileBackRaw(ctx, x, y, w, h, options);
   ctx.restore();
 }
 
-/**
- * Render Mahjong tile on canvas
- */
-export function renderMahjongTile(
+function drawMahjongTileRaw(
   ctx: CanvasRenderingContext2D,
   tile: {
     type: 'wan' | 'tiao' | 'tong' | 'zi' | string;
@@ -182,6 +243,7 @@ export function renderMahjongTile(
     text: string;
     color?: string;
   },
+  img: HTMLImageElement | null,
   x: number,
   y: number,
   w: number,
@@ -192,20 +254,10 @@ export function renderMahjongTile(
     showShadow?: boolean;
     borderColor?: string;
     borderWidth?: number;
-    scaleY?: number;
   }
 ) {
   const isSel = options?.isSelected ?? false;
-  const scaleY = options?.scaleY ?? 1;
   const r = Math.max(3, Math.floor(w * 0.12));
-
-  ctx.save();
-
-  if (scaleY !== 1) {
-    ctx.translate(x + w / 2, y + h / 2);
-    ctx.scale(1, scaleY);
-    ctx.translate(-(x + w / 2), -(y + h / 2));
-  }
 
   // 3D Jade Green Backing Shadow
   if (options?.showShadow !== false) {
@@ -226,12 +278,7 @@ export function renderMahjongTile(
   ctx.lineWidth = options?.borderWidth || (isSel ? 2 : 1);
   ctx.stroke();
 
-  // Draw tile graphic
-  const src = getMahjongImagePath(tile);
-  const img = getMahjongImage(src);
-
   if (img) {
-    // Keep aspect ratio centered
     const padX = Math.max(2, Math.floor(w * 0.1));
     const padY = Math.max(2, Math.floor(h * 0.08));
     const drawW = w - padX * 2;
@@ -260,7 +307,59 @@ export function renderMahjongTile(
     ctx.roundRect(x, y, w, h, r);
     ctx.stroke();
   }
+}
 
+/**
+ * Render Mahjong tile on canvas
+ */
+export function renderMahjongTile(
+  ctx: CanvasRenderingContext2D,
+  tile: {
+    type: 'wan' | 'tiao' | 'tong' | 'zi' | string;
+    value: number;
+    text: string;
+    color?: string;
+  },
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  options?: {
+    isSelected?: boolean;
+    isSmall?: boolean;
+    showShadow?: boolean;
+    borderColor?: string;
+    borderWidth?: number;
+    scaleY?: number;
+  }
+) {
+  const isSel = options?.isSelected ?? false;
+  const scaleY = options?.scaleY ?? 1;
+  const showShadow = options?.showShadow !== false;
+  const src = getMahjongImagePath(tile);
+  const img = getMahjongImage(src);
+
+  // Only cache once the SVG image is ready so loading fallback transitions cleanly to final artwork
+  if (img && scaleY === 1 && typeof window !== 'undefined') {
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const pad = showShadow ? 3 : 2;
+    const key = `${src}|${w}x${h}|${dpr}|${isSel ? 1 : 0}|${showShadow ? 1 : 0}|${options?.borderColor || ''}|${options?.borderWidth || ''}`;
+    const sprite = getOrCreateCachedSprite(key, w, h, dpr, pad, (sCtx) => {
+      drawMahjongTileRaw(sCtx, tile, img, 0, 0, w, h, options);
+    });
+    if (sprite) {
+      ctx.drawImage(sprite, x, y, w + pad, h + pad);
+      return;
+    }
+  }
+
+  ctx.save();
+  if (scaleY !== 1) {
+    ctx.translate(x + w / 2, y + h / 2);
+    ctx.scale(1, scaleY);
+    ctx.translate(-(x + w / 2), -(y + h / 2));
+  }
+  drawMahjongTileRaw(ctx, tile, img, x, y, w, h, options);
   ctx.restore();
 }
 

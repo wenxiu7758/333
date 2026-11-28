@@ -219,6 +219,7 @@ type SceneWaitingRoom struct {
 	LastTurnTs          int64         `json:"lastTurnTs,omitempty"`
 	RoundIndex          int           `json:"roundIndex,omitempty"`
 	SettlementExpiresAt int64         `json:"settlementExpiresAt,omitempty"`
+	LastWinnerSeat      *int          `json:"-"`
 	Deal                *RoomDeal     `json:"-"`
 }
 
@@ -259,6 +260,7 @@ type RoomState struct {
 	CreatedAt           int64                    `json:"createdAt,omitempty"`
 	WaitingSince        int64                    `json:"waitingSince,omitempty"`
 	CoinsSettledKey     string                   `json:"-"`
+	LastWinnerSeat      *int                     `json:"-"`
 	Deal                *RoomDeal                `json:"-"`
 }
 

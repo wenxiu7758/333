@@ -1044,6 +1044,7 @@ async function fetchRealPresence() {
 
 onMounted(() => {
   svgTimer = window.setInterval(() => {
+    if (currentView.value === 'arena') return;
     currentSvgIndex.value = (currentSvgIndex.value + 1) % 100;
   }, 2200);
 

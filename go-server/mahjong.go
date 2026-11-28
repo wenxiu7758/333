@@ -50,7 +50,7 @@ func sortMahjongTiles(tiles []MahjongTile) []MahjongTile {
 	return out
 }
 
-func createMahjongDeal(sceneMode string) *RoomDeal {
+func createMahjongDeal(sceneMode string, designatedDealer ...*int) *RoomDeal {
 	numNames := []string{"", "一", "二", "三", "四", "五", "六", "七", "八", "九"}
 	typeNames := map[string]string{"wan": "万", "tiao": "条", "tong": "筒"}
 	ziNames := []string{"", "东风", "南风", "西风", "北风", "红中", "发财", "白板"}
@@ -94,13 +94,24 @@ func createMahjongDeal(sceneMode string) *RoomDeal {
 
 	d1 := 1 + rand.Intn(6)
 	d2 := 1 + rand.Intn(6)
-	dealerSeat := 0
+	dealerSeat := (d1 + d2 - 1) % 4
+	if len(designatedDealer) > 0 && designatedDealer[0] != nil {
+		d := *designatedDealer[0]
+		if d >= 0 && d < 4 {
+			dealerSeat = d
+		}
+	}
 
-	seatCards := map[int][]MahjongTile{
-		0: append([]MahjongTile{}, pool[0:14]...),
-		1: append([]MahjongTile{}, pool[14:27]...),
-		2: append([]MahjongTile{}, pool[27:40]...),
-		3: append([]MahjongTile{}, pool[40:53]...),
+	offset := 0
+	seatCards := map[int][]MahjongTile{}
+	for step := 0; step < 4; step++ {
+		s := (dealerSeat + step) % 4
+		cnt := 13
+		if s == dealerSeat {
+			cnt = 14
+		}
+		seatCards[s] = append([]MahjongTile{}, pool[offset:offset+cnt]...)
+		offset += cnt
 	}
 	for s := 0; s < 4; s++ {
 		seatCards[s] = sortMahjongTiles(seatCards[s])
@@ -614,6 +625,9 @@ func executeMahjongWinSettlement(ctx *HubContext, room *RoomState, winnerSeat in
 			"boardState": bs,
 		}
 	})
+	wCopy := winnerSeat
+	room.LastWinnerSeat = &wCopy
+	ctx.SetRoomLastWinnerSeat(room.ID, &wCopy)
 	ctx.ResetSceneRoomReady(room.ID)
 }
 
@@ -665,6 +679,8 @@ func executeMahjongDrawStalemate(ctx *HubContext, room *RoomState, triggerSeat i
 		"settlementExpiresAt": expiresAt,
 	}
 
+	room.LastWinnerSeat = nil
+	ctx.SetRoomLastWinnerSeat(room.ID, nil)
 	ctx.ResetSceneRoomReady(room.ID)
 
 	stEvt := map[string]interface{}{
@@ -1348,6 +1364,7 @@ func handleMahjongGameMove(ctx *HubContext, sender *WSConn, room *RoomState, sea
 				"wallRemaining":  ex.WallRemaining,
 				"kongDeltas":     deltas,
 				"seatKongScores": bs.SeatKongScores,
+				"kongHistory":    append([]MahjongKongRecord{}, ex.KongHistory...),
 			}
 			if canceledSeat != nil {
 				evt["canceledDrawSeat"] = *canceledSeat

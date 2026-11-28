@@ -412,6 +412,23 @@ func (c *HubContext) ResetSceneRoomReady(roomID string) {
 	c.hub.resetSceneRoomReadyLocked(roomID)
 }
 
+func (c *HubContext) SetRoomLastWinnerSeat(roomID string, winnerSeat *int) {
+	if c.hub == nil || roomID == "" {
+		return
+	}
+	var copyPtr *int
+	if winnerSeat != nil {
+		v := *winnerSeat
+		copyPtr = &v
+	}
+	if sr := c.hub.sceneRooms[roomID]; sr != nil {
+		sr.LastWinnerSeat = copyPtr
+	}
+	if ar := c.hub.rooms[roomID]; ar != nil {
+		ar.LastWinnerSeat = copyPtr
+	}
+}
+
 func (c *HubContext) ScheduleSnapshot() {
 	if c.hub != nil {
 		c.hub.scheduleSnapshot()
@@ -1831,7 +1848,7 @@ func (h *Hub) startRoomGameIfFullLocked(room *SceneWaitingRoom) bool {
 	case "shisanshui":
 		freshDeal = createShisanshuiDeal(room.SceneMode, room.MaxPlayers)
 	case "mahjong":
-		freshDeal = createMahjongDeal(room.SceneMode)
+		freshDeal = createMahjongDeal(room.SceneMode, room.LastWinnerSeat)
 	default:
 		freshDeal = createYansanDeal(room.SceneMode)
 	}
@@ -3926,7 +3943,9 @@ func (h *Hub) handleSceneLeave(client *WSConn, msg map[string]interface{}) {
 				delete(h.sceneRooms, id)
 				delete(h.rooms, id)
 			} else if wasFinished {
+				room.LastWinnerSeat = nil
 				if authRoom != nil {
+					authRoom.LastWinnerSeat = nil
 					kept := make([]ScenePlayer, 0, len(authRoom.Players))
 					for _, ap := range authRoom.Players {
 						if ap.ID != leavingPl.ID && (ap.SocketID == "" || ap.SocketID != client.id) {

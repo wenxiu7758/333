@@ -174,27 +174,34 @@ export function checkMahjongWinLocal(hand: Pick<MahjongTile, 'type' | 'value'>[]
 
 const suitWildcardCache = new Map<string, number>();
 
+function evictOldestEntries<K, V>(map: Map<K, V>, maxLimit: number, dropCount: number) {
+  if (map.size <= maxLimit) return;
+  let n = dropCount;
+  for (const k of map.keys()) {
+    map.delete(k);
+    if (--n <= 0) break;
+  }
+}
+
 export function minWildcardsForSuit(arr: number[]): number {
   if (arr.length === 0) return 0;
-  if (suitWildcardCache.size > 5000) suitWildcardCache.clear();
+  evictOldestEntries(suitWildcardCache, 5000, 1000);
   const key = arr.join(',');
-  if (suitWildcardCache.has(key)) return suitWildcardCache.get(key)!;
+  const cached = suitWildcardCache.get(key);
+  if (cached !== undefined) return cached;
 
   const v = arr[0];
   let minCost = 999;
 
-  const countV = arr.filter((x) => x === v).length;
+  // arr is sorted ascending in all callers
+  let countV = 1;
+  while (countV < arr.length && arr[countV] === v) countV++;
   if (countV >= 3) {
-    const nextArr = [...arr];
-    nextArr.splice(nextArr.indexOf(v), 1);
-    nextArr.splice(nextArr.indexOf(v), 1);
-    nextArr.splice(nextArr.indexOf(v), 1);
+    const nextArr = arr.slice(3);
     minCost = Math.min(minCost, minWildcardsForSuit(nextArr));
   }
   if (countV >= 2) {
-    const nextArr = [...arr];
-    nextArr.splice(nextArr.indexOf(v), 1);
-    nextArr.splice(nextArr.indexOf(v), 1);
+    const nextArr = arr.slice(2);
     minCost = Math.min(minCost, 1 + minWildcardsForSuit(nextArr));
   }
   {
@@ -365,10 +372,10 @@ function addParetoState(states: Array<[number, number]>, m: number, t: number) {
 }
 
 function evalSuitMeldTaatsu(counts: number[]): Array<[number, number]> {
-  const key = counts.slice(1, 10).join('');
+  const key = `${counts[1]}${counts[2]}${counts[3]}${counts[4]}${counts[5]}${counts[6]}${counts[7]}${counts[8]}${counts[9]}`;
   const cached = suitShapeCache.get(key);
   if (cached) return cached;
-  if (suitShapeCache.size > 6000) suitShapeCache.clear();
+  evictOldestEntries(suitShapeCache, 6000, 1000);
 
   const states: Array<[number, number]> = [[0, 0]];
   const dfs = (pos: number, m: number, t: number) => {
@@ -593,8 +600,8 @@ function evaluateHandUkeire(
   hongzhongMode: boolean,
   visibleCounts: Record<string, number>,
   meldsCount: number
-): { shanten: number; ukeire: number; tingDoors: number; tingTiles: number; advancingDoors: number } {
-  const { shanten } = calculateMahjongShanten(hand3k1, hongzhongMode, meldsCount);
+): { shanten: number; sevenPairsShanten: number; ukeire: number; tingDoors: number; tingTiles: number; advancingDoors: number } {
+  const { shanten, sevenPairsShanten } = calculateMahjongShanten(hand3k1, hongzhongMode, meldsCount);
   let ukeire = 0;
   let tingDoors = 0;
   let tingTiles = 0;
@@ -606,6 +613,11 @@ function evaluateHandUkeire(
     inHandCounts[k] = (inHandCounts[k] || 0) + 1;
   }
 
+  // Reuse single test array with mutable trailing tile slot to avoid 34x array clones per discard
+  const scratchTile: MahjongTile = { id: 'test-u', type: 'wan', value: 1, text: '一万', color: '' };
+  const test14 = [...hand3k1, scratchTile];
+  const lastIdx = test14.length - 1;
+
   for (const kind of ALL_TILE_KINDS) {
     const key = `${kind.type}-${kind.value}`;
     const used = (visibleCounts[key] || 0) + (inHandCounts[key] || 0);
@@ -613,7 +625,10 @@ function evaluateHandUkeire(
     if (availableInWall === 0) continue;
 
     if (shanten === 0) {
-      const test14 = [...hand3k1, { id: 'test-u', type: kind.type, value: kind.value, text: kind.text, color: '' }];
+      scratchTile.type = kind.type;
+      scratchTile.value = kind.value;
+      scratchTile.text = kind.text;
+      test14[lastIdx] = scratchTile;
       const canWin = hongzhongMode ? checkHongzhongWinLocal(test14) : checkMahjongWinLocal(test14);
       if (canWin) {
         tingDoors++;
@@ -633,7 +648,10 @@ function evaluateHandUkeire(
             (inHandCounts[`${kind.type}-${kind.value + 2}`] || 0) > 0));
       if (!hasConnection) continue;
 
-      const test14 = [...hand3k1, { id: 'test-u', type: kind.type, value: kind.value, text: kind.text, color: '' }];
+      scratchTile.type = kind.type;
+      scratchTile.value = kind.value;
+      scratchTile.text = kind.text;
+      test14[lastIdx] = scratchTile;
       const nextRes = calculateMahjongShanten(test14, hongzhongMode, meldsCount);
       if (nextRes.shanten < shanten) {
         advancingDoors++;
@@ -642,7 +660,7 @@ function evaluateHandUkeire(
     }
   }
 
-  return { shanten, ukeire, tingDoors, tingTiles, advancingDoors };
+  return { shanten, sevenPairsShanten, ukeire, tingDoors, tingTiles, advancingDoors };
 }
 
 export function shouldSmartPengHand(
@@ -661,12 +679,11 @@ export function shouldSmartPengHand(
     ctx?.meldedTiles !== undefined ? ctx.meldedTiles.length : Math.max(0, 4 - Math.floor(hand.length / 3));
   const visibleCounts = ctx ? buildVisibleCountsMap(ctx) : {};
 
-  // Evaluate hand BEFORE Peng
+  // Evaluate hand BEFORE Peng (reuses sevenPairsShanten directly without duplicate call)
   const beforeInfo = evaluateHandUkeire(hand, hongzhongMode, visibleCounts, meldsCount);
-  const beforeShantenInfo = calculateMahjongShanten(hand, hongzhongMode, meldsCount);
 
   // Only preserve 7-pairs if NO melds yet and already 1-shanten or Tenpai for 7-pairs
-  const pursuingSevenPairs = meldsCount === 0 && beforeShantenInfo.sevenPairsShanten <= 1;
+  const pursuingSevenPairs = meldsCount === 0 && beforeInfo.sevenPairsShanten <= 1;
 
   // Simulate Peng: remove 2 copies and test every post-Peng discard
   const remainingHand = [...hand];
@@ -707,7 +724,7 @@ export function shouldSmartPengHand(
   }
 
   // If 7-pairs is closer or equal to post-Peng Tenpai/1-shanten and we are 0-shanten 7-pairs, keep 7-pairs!
-  if (pursuingSevenPairs && beforeShantenInfo.sevenPairsShanten <= bestAfterShanten && bestAfterShanten > 0) {
+  if (pursuingSevenPairs && beforeInfo.sevenPairsShanten <= bestAfterShanten && bestAfterShanten > 0) {
     return false;
   }
 
@@ -721,7 +738,7 @@ export function shouldSmartPengHand(
   // 2. Strictly reduces Shanten (向听数前进)!
   if (bestAfterShanten < beforeInfo.shanten) {
     // If jumping from 7-pairs 1-shanten with > 5 live waits vs weak 1-shanten after peng
-    if (pursuingSevenPairs && beforeShantenInfo.sevenPairsShanten === 1 && bestAfterUkeire < 4) {
+    if (pursuingSevenPairs && beforeInfo.sevenPairsShanten === 1 && bestAfterUkeire < 4) {
       return false;
     }
     return true;
@@ -794,9 +811,13 @@ export function shouldSmartKongHand(
   if (gangType === 'an') {
     const matches = hand.filter((c) => c.type === tile.type && c.value === tile.value);
     if (matches.length < 4 || hand.length % 3 !== 2) return false;
-    // Compute best shanten before An-Gang (across discards)
+    // Compute best shanten before An-Gang (deduplicated by tile kind)
     let bestBefore = 99;
+    const seenAnKinds = new Set<string>();
     for (let i = 0; i < hand.length; i++) {
+      const k = `${hand[i].type}-${hand[i].value}`;
+      if (seenAnKinds.has(k)) continue;
+      seenAnKinds.add(k);
       const sub = hand.filter((_, idx) => idx !== i);
       const res = calculateMahjongShanten(sub, hongzhongMode, meldsCount);
       if (res.shanten < bestBefore) bestBefore = res.shanten;
@@ -812,7 +833,11 @@ export function shouldSmartKongHand(
     const idx = hand.findIndex((c) => c.type === tile.type && c.value === tile.value);
     if (idx < 0 || hand.length % 3 !== 2) return false;
     let bestBefore = 99;
+    const seenBuKinds = new Set<string>();
     for (let i = 0; i < hand.length; i++) {
+      const k = `${hand[i].type}-${hand[i].value}`;
+      if (seenBuKinds.has(k)) continue;
+      seenBuKinds.add(k);
       const sub = hand.filter((_, j) => j !== i);
       const res = calculateMahjongShanten(sub, hongzhongMode, meldsCount);
       if (res.shanten < bestBefore) bestBefore = res.shanten;
@@ -866,16 +891,23 @@ export function findSmartSelfKong(
 export function scoreMahjongHand(
   tiles: MahjongTile[],
   ctx: Pick<MahjongAiContext, 'hongzhongMode' | 'discards' | 'meldedTiles'>,
-  evaluateTing = false
+  evaluateTing = false,
+  precomputedShanten?: number
 ): number {
   if (!tiles || tiles.length === 0) return 0;
 
-  const isWin = ctx.hongzhongMode ? checkHongzhongWinLocal(tiles) : checkMahjongWinLocal(tiles);
-  if (isWin) return 100000;
+  let shantenVal = precomputedShanten;
+  if (shantenVal === undefined) {
+    const isWin = ctx.hongzhongMode ? checkHongzhongWinLocal(tiles) : checkMahjongWinLocal(tiles);
+    if (isWin) return 100000;
+    const meldsCount = ctx.meldedTiles?.length ?? Math.max(0, 4 - Math.floor(tiles.length / 3));
+    shantenVal = calculateMahjongShanten(tiles, ctx.hongzhongMode, meldsCount).shanten;
+  } else if (shantenVal < 0) {
+    return 100000;
+  }
 
   const meldsCount = ctx.meldedTiles?.length ?? Math.max(0, 4 - Math.floor(tiles.length / 3));
-  const shantenInfo = calculateMahjongShanten(tiles, ctx.hongzhongMode, meldsCount);
-  let totalScore = (8 - shantenInfo.shanten) * 6000;
+  let totalScore = (8 - shantenVal) * 6000;
 
   const groups: Record<string, number[]> = { wan: [], tiao: [], tong: [], zi: [] };
   tiles.forEach((t) => groups[t.type].push(t.value));
@@ -996,7 +1028,7 @@ export function findSmartBestDiscardIdx(hand: MahjongTile[], ctx: MahjongAiConte
     const hand13 = hand.filter((_, idx) => idx !== i);
 
     const uInfo = evaluateHandUkeire(hand13, ctx.hongzhongMode, visibleCounts, meldsCount);
-    const shapeScore = scoreMahjongHand(hand13, ctx, false);
+    const shapeScore = scoreMahjongHand(hand13, ctx, false, uInfo.shanten);
 
     // Primary: Minimize Shanten (向听数)
     // Secondary: Maximize effective remaining wall tiles (有效进张 ukeire + 听牌数)
