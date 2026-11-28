@@ -1,0 +1,119 @@
+name: Build Dist and Go Single-Binary
+
+on:
+  push:
+    branches: [ main, master ]
+    paths-ignore:
+      - '**.md'
+      - 'TERMUX_DEPLOY_GUIDE.md'
+      - 'GAME_FILES_DESCRIPTION.md'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dist-go-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22 (Frontend Vite Build)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Setup Go 1.22 (Monolithic Fullstack Server)
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+          cache-dependency-path: go-server/go.mod
+
+      - name: Install Frontend Build Dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Parse Backend Tunnel URL from server_url.txt
+        run: |
+          if [ -f "server_url.txt" ]; then
+            TARGET_URL=$(grep -v '^#' server_url.txt | grep -E '^https?://' | head -n 1 | tr -d '[:space:]')
+            if [ -n "$TARGET_URL" ]; then
+              echo "Target Tunnel URL: $TARGET_URL"
+              echo "URL=$TARGET_URL" >> $GITHUB_ENV
+              echo "SERVER_URL=$TARGET_URL" >> $GITHUB_ENV
+            fi
+          fi
+
+      - name: Purge Stale Dist & Build Fresh Frontend
+        run: |
+          rm -rf dist dist.tar.gz mingju-single-app-linux-*
+          mkdir -p go-server/dist
+          find go-server/dist -mindepth 1 ! -name '.gitkeep' -delete 2>/dev/null || true
+          npm run lint
+          bash scripts/build_prebuilt_dist.sh dist
+          if [ -f "dist/app-config.json" ]; then
+            cat dist/app-config.json
+          fi
+
+      - name: Sync Dist & Run Go Tests
+        run: |
+          mkdir -p go-server/dist
+          find go-server/dist -mindepth 1 ! -name '.gitkeep' -delete 2>/dev/null || true
+          cp -r dist/. go-server/dist/
+          cd go-server
+          go test -v -timeout 60s ./...
+
+      - name: Build Pure Go Single-Binary Artifacts
+        run: |
+          cd go-server
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o ../mingju-single-app-linux-amd64 .
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w" -o ../mingju-single-app-linux-arm64 .
+          ls -lh ../mingju-single-app-linux-*
+
+      - name: Upload Dist Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-build
+          path: dist/
+          overwrite: true
+
+      - name: Upload Go Single-Binary Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-single-binary
+          path: mingju-single-app-linux-*
+          overwrite: true
+
+      - name: Create Release Archives
+        run: |
+          rm -f dist.tar.gz
+          tar -czf dist.tar.gz dist/
+
+      - name: Update dist-latest Git Tag
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -f dist-latest
+          git push -f origin dist-latest
+
+      - name: Publish and Overwrite Release with dist.tar.gz & Go Single Binaries
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: dist-latest
+          target_commitish: ${{ github.sha }}
+          name: "Latest Prebuilt Dist & Go Single-Binary Assets"
+          draft: false
+          prerelease: false
+          make_latest: true
+          overwrite_files: true
+          files: |
+            dist.tar.gz
+            mingju-single-app-linux-amd64
+            mingju-single-app-linux-arm64

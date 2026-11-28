@@ -1,0 +1,40 @@
+{
+  "name": "guocui-chess-go-fullstack",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "clean": "rm -rf dist android/app/src/main/assets/public android/app/build",
+    "build": "rm -rf dist && vite build && bash scripts/build_go_cloud.sh",
+    "build:go": "bash scripts/build_go_cloud.sh",
+    "build:single": "bash scripts/build_go_cloud.sh",
+    "test:go": "cd go-server && go test ./...",
+    "cap:clean": "rm -rf dist android/app/src/main/assets/public",
+    "cap:sync": "rm -rf android/app/src/main/assets/public && cap sync android",
+    "cap:build": "npm run clean && vite build && cap sync android",
+    "start": "export PORT=${PORT:-8080} && if [ -x go-server/mingju-single-app ]; then ./go-server/mingju-single-app; else bash scripts/build_go_cloud.sh && ./go-server/mingju-single-app; fi",
+    "preview": "vite preview",
+    "generate:shortcuts": "node scripts/generate_shortcuts.js",
+    "lint": "tsc --noEmit"
+  },
+  "overrides": {
+    "rollup": "npm:@rollup/wasm-node"
+  },
+  "dependencies": {
+    "@rollup/wasm-node": "^4.64.10",
+    "lucide-vue-next": "^0.475.0",
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^8.5.3",
+    "@capacitor/cli": "^8.5.3",
+    "@capacitor/core": "^8.5.3",
+    "@tailwindcss/vite": "^4.0.6",
+    "@types/node": "^22.13.1",
+    "@vitejs/plugin-vue": "^5.2.1",
+    "tailwindcss": "^4.0.6",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0"
+  }
+}
